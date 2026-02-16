@@ -1,50 +1,133 @@
-import { useEffect, useReducer } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { RoomScene } from './three/RoomScene';
-import { createInitialTwinState, twinReducer, type DeviceId } from './state/twinStore';
+import {
+  createDeviceCommand,
+  createTwinBridgeClient,
+  publishDeviceCommand,
+  readTwinBridgeConfig,
+  type TwinBridgeClient,
+  type TwinConnectionStatus
+} from './services/twinBridge';
+import { createInitialTwinState, twinReducer, type DeviceId, type DevicePower } from './state/twinStore';
 
-const SENSOR_WAVE_CYCLE_MS = 16000;
 const HOVER_LABEL_BY_ID: Record<DeviceId, string> = {
   fan_01: 'Ceiling fan selected',
   light_01: 'Pendant light selected',
   ac_01: 'Wall AC selected'
 };
 
-function useMockSensors() {
-  const [state, dispatch] = useReducer(twinReducer, undefined, createInitialTwinState);
+function getDevicePower(statePower: DevicePower): DevicePower {
+  return statePower === 'on' ? 'off' : 'on';
+}
 
-  useEffect(() => {
-    const start = Date.now();
-    const timer = window.setInterval(() => {
-      const elapsed = Date.now() - start;
-      const phase = (elapsed % SENSOR_WAVE_CYCLE_MS) / SENSOR_WAVE_CYCLE_MS;
-      const temperature = 23.5 + Math.sin(phase * Math.PI * 2) * 1.3;
-      const co2 = 610 + Math.cos(phase * Math.PI * 2) * 55;
-      dispatch({ type: 'set_sensor_values', temperature, co2 });
-    }, 2000);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  return { state, dispatch };
+function powerByDevice(state: ReturnType<typeof createInitialTwinState>, deviceId: DeviceId): DevicePower {
+  if (deviceId === 'fan_01') {
+    return state.devices.fan_01.power;
+  }
+  if (deviceId === 'light_01') {
+    return state.devices.light_01.power;
+  }
+  return state.devices.ac_01.power;
 }
 
 export default function App() {
-  const { state, dispatch } = useMockSensors();
+  const [state, dispatch] = useReducer(twinReducer, undefined, createInitialTwinState);
+  const [mqttEnabled, setMqttEnabled] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<TwinConnectionStatus>('disconnected');
+  const clientRef = useRef<TwinBridgeClient | null>(null);
+  const bridgeConfig = useMemo(readTwinBridgeConfig, []);
 
-  const statusText = state.ui.hoveredObjectId
-    ? HOVER_LABEL_BY_ID[state.ui.hoveredObjectId]
-    : 'Single-room digital twin. Click any device to preview behavior.';
+  useEffect(() => {
+    if (!mqttEnabled) {
+      const existing = clientRef.current;
+      if (existing) {
+        existing.close();
+      }
+      clientRef.current = null;
+      setConnectionStatus('disconnected');
+      dispatch({ type: 'set_command_error', message: null });
+      return;
+    }
+
+    const client = createTwinBridgeClient(bridgeConfig, {
+      onSensorReading: (reading) => {
+        dispatch({ type: 'set_sensor_values', temperature: reading.temperature, lux: reading.lux });
+      },
+      onCommandAck: (ack) => {
+        dispatch({ type: 'apply_command_ack', ack });
+        if (ack.status === 'rejected') {
+          dispatch({ type: 'set_command_error', message: ack.reason ?? 'Device command rejected by bridge' });
+        } else {
+          dispatch({ type: 'set_command_error', message: null });
+        }
+      },
+      onConnectionChange: (nextStatus) => {
+        setConnectionStatus(nextStatus);
+      },
+      onError: (message) => {
+        dispatch({ type: 'set_command_error', message });
+      }
+    });
+
+    clientRef.current = client;
+    return () => {
+      clientRef.current = null;
+      client.close();
+    };
+  }, [bridgeConfig, mqttEnabled]);
+
+  const sendDeviceCommand = (deviceId: DeviceId, nextPower: DevicePower, setpoint?: number) => {
+    const client = clientRef.current;
+    if (!client || !client.isConnected()) {
+      dispatch({ type: 'set_command_error', message: 'MQTT is not connected. Command not sent.' });
+      return;
+    }
+
+    const command = createDeviceCommand({
+      deviceId,
+      power: nextPower,
+      setpoint
+    });
+
+    publishDeviceCommand(client, command, (message) => {
+      dispatch({ type: 'set_command_error', message });
+    });
+    dispatch({ type: 'set_command_error', message: null });
+  };
+
+  const statusText = state.ui.commandError
+    ? `Command issue: ${state.ui.commandError}`
+    : state.ui.hoveredObjectId
+      ? HOVER_LABEL_BY_ID[state.ui.hoveredObjectId]
+      : mqttEnabled
+        ? 'Single-room digital twin connected to live MQTT.'
+        : 'Local simulation mode. Enable MQTT from the bottom-left button.';
 
   const handleToggle = (deviceId: DeviceId) => {
-    dispatch({ type: 'toggle_device', deviceId });
+    const nextPower = getDevicePower(powerByDevice(state, deviceId));
     dispatch({ type: 'select_device', deviceId });
+
+    if (!mqttEnabled) {
+      dispatch({ type: 'toggle_device', deviceId });
+      return;
+    }
+
+    const setpoint = deviceId === 'ac_01' ? state.devices.ac_01.setpoint : undefined;
+    sendDeviceCommand(deviceId, nextPower, setpoint);
   };
 
   const handleHover = (deviceId: DeviceId | null) => {
     dispatch({ type: 'set_hover', objectId: deviceId });
+  };
+
+  const handleSetAcSetpoint = (setpoint: number) => {
+    if (!mqttEnabled) {
+      dispatch({ type: 'set_ac_setpoint', deviceId: 'ac_01', setpoint });
+      return;
+    }
+
+    sendDeviceCommand('ac_01', state.devices.ac_01.power, setpoint);
   };
 
   return (
@@ -54,13 +137,23 @@ export default function App() {
         state={state}
         onSelect={(deviceId) => dispatch({ type: 'select_device', deviceId })}
         onToggle={handleToggle}
-        onSetAcSetpoint={(setpoint) => dispatch({ type: 'set_ac_setpoint', deviceId: 'ac_01', setpoint })}
+        onSetAcSetpoint={handleSetAcSetpoint}
+        connectionStatus={connectionStatus}
+        commandError={state.ui.commandError}
       />
 
       <section className="scene-wrap" aria-label="3D digital twin room">
         <div className="status-pill">{statusText}</div>
         <RoomScene state={state} onToggleDevice={handleToggle} onHoverDevice={handleHover} />
       </section>
+
+      <button
+        type="button"
+        className={`mqtt-fab ${mqttEnabled ? 'on' : 'off'}`}
+        onClick={() => setMqttEnabled((prev) => !prev)}
+      >
+        {mqttEnabled ? 'Disconnect MQTT' : 'Connect MQTT'}
+      </button>
     </div>
   );
 }

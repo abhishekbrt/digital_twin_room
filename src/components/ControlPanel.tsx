@@ -6,6 +6,8 @@ interface ControlPanelProps {
   onSelect: (deviceId: DeviceId) => void;
   onToggle: (deviceId: DeviceId) => void;
   onSetAcSetpoint: (setpoint: number) => void;
+  connectionStatus: 'connecting' | 'connected' | 'disconnected';
+  commandError: string | null;
 }
 
 function getPowerState(state: TwinState, deviceId: DeviceId) {
@@ -21,12 +23,35 @@ function getPowerState(state: TwinState, deviceId: DeviceId) {
   }
 }
 
-export function ControlPanel({ state, onSelect, onToggle, onSetAcSetpoint }: ControlPanelProps) {
+function connectionStatusLabel(status: 'connecting' | 'connected' | 'disconnected'): string {
+  if (status === 'connected') {
+    return 'MQTT Connected';
+  }
+  if (status === 'connecting') {
+    return 'MQTT Connecting';
+  }
+  return 'MQTT Disconnected';
+}
+
+export function ControlPanel({
+  state,
+  onSelect,
+  onToggle,
+  onSetAcSetpoint,
+  connectionStatus,
+  commandError
+}: ControlPanelProps) {
   return (
     <aside className="control-panel" aria-label="Digital twin controls">
       <header>
         <p className="eyebrow">Office Cabin Twin</p>
         <h1>Single Room Twin</h1>
+        <p className={`connection-state ${connectionStatus}`}>{connectionStatusLabel(connectionStatus)}</p>
+        {commandError ? (
+          <p className="command-error" role="alert">
+            {commandError}
+          </p>
+        ) : null}
       </header>
 
       <section className="metrics">
@@ -35,8 +60,8 @@ export function ControlPanel({ state, onSelect, onToggle, onSetAcSetpoint }: Con
           <strong>{state.sensors.temperature.toFixed(1)}C</strong>
         </article>
         <article>
-          <p>CO2</p>
-          <strong>{Math.round(state.sensors.co2)} ppm</strong>
+          <p>Light Level</p>
+          <strong>{Math.round(state.sensors.lux)} lux</strong>
         </article>
       </section>
 

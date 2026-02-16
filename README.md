@@ -1,132 +1,114 @@
 # Office Cabin Digital Twin
 
-Interactive single-room digital twin demo built with React, TypeScript, and React Three Fiber.
+This project runs with a local TypeScript backend bridge:
 
-## What this project does
+1. Backend connects to Raspberry Pi MQTT over TCP (`1883`).
+2. Backend exposes WebSocket to UI (`ws://localhost:8081` by default).
+3. Frontend sends commands to backend and receives sensor/ACK updates from backend.
 
-This app renders a stylized 3D office cabin and lets you control three devices:
+## Expected UI Behavior
 
-- `fan_01` (ceiling fan)
-- `light_01` (pendant lights)
-- `ac_01` (wall AC unit)
+- Temperature and Lux cards update from sensor messages.
+- Device visuals (fan/light/AC) follow accepted ACK messages.
+- If command is rejected, UI shows an error message.
+- MQTT connection status is visible: connecting/connected/disconnected.
 
-You can interact with devices from both:
+## Prerequisites
 
-- the left control panel
-- direct clicks on objects in the 3D scene
+- Node.js 18+
+- Raspberry Pi Mosquitto broker reachable from this machine on TCP `1883`
 
-The UI also simulates live room telemetry:
+## Step-by-Step Run
 
-- temperature
-- CO2
-
-Sensor values are updated on a timed loop, and the AC setpoint is constrained to `16-27C`.
-
-## Tech stack
-
-- React 18 + TypeScript
-- Vite 5
-- Three.js via `@react-three/fiber` and `@react-three/drei`
-- Vitest + Testing Library
-
-## Getting started
-
-### Prerequisites
-
-- Node.js 18+ (or Bun)
-
-### Install dependencies
-
-Using Bun:
+## 1) Configure `.env`
 
 ```bash
-bun install
+cd /home/abhishek/CODES/final_year_project
+cp .env.example .env
 ```
 
-Using npm:
+Edit `.env`:
 
 ```bash
+VITE_TWIN_BRIDGE_WS_URL=ws://127.0.0.1:8081
+MQTT_HOST=<RASPBERRY_PI_IP>
+MQTT_PORT=1883
+MQTT_SENSOR_TOPIC=home/pi/sensors/all
+MQTT_COMMAND_TOPIC=home/pi/commands/device
+MQTT_ACK_TOPIC=home/pi/commands/device/ack
+BRIDGE_WS_PORT=8081
+```
+
+Replace `<RASPBERRY_PI_IP>` with your Pi LAN IP.
+
+## 2) Install dependencies
+
+```bash
+cd /home/abhishek/CODES/final_year_project
 npm install
 ```
 
-### Run in development
-
-Using Bun:
+## 3) Start backend bridge
 
 ```bash
-bun run dev
+npm run backend:start
 ```
 
-Using npm:
+Keep this terminal running.
+
+## 4) Start frontend
+
+In a second terminal:
 
 ```bash
 npm run dev
 ```
 
-Open the local URL shown by Vite (typically `http://localhost:5173`).
+Open the URL shown by Vite (usually `http://localhost:5173`).
 
-## Available scripts
+## 5) Verify end-to-end
 
-- `dev`: Start Vite dev server
-- `build`: Type-check and create production build
-- `preview`: Preview production build locally
-- `test`: Run test suite once
-- `test:watch`: Run tests in watch mode
+- Frontend should show `MQTT Connected`.
+- Sensor cards should change as Pi publishes data.
+- Clicking manual controls should publish commands and update visuals on ACK.
 
-## Project structure
+## Useful Dev Commands
 
-```text
-src/
-  components/
-    ControlPanel.tsx      # device controls + metrics UI
-  config/
-    deviceMap.ts          # device metadata
-  state/
-    twinStore.ts          # state model + reducer
-    twinStore.test.ts     # reducer tests
-  three/
-    RoomScene.tsx         # 3D scene composition
-    devices/
-      Fan.tsx
-      LightFixture.tsx
-      AcUnit.tsx
-  App.tsx                 # app shell + mock sensor loop
-```
-
-## Interaction model
-
-- Clicking a device card selects it.
-- Clicking `Turn On/Turn Off` toggles the device.
-- Clicking a 3D device toggles the same state as panel actions.
-- Hovering a 3D device updates status text.
-- Light intensity and fan rotation visually reflect power state.
-- AC chip in scene reflects setpoint when on, and `OFF` when off.
-
-## Testing
-
-Run:
-
-```bash
-bun run test
-```
-
-or
+- Run tests:
 
 ```bash
 npm run test
 ```
 
-Current tests cover reducer behavior for:
-
-- device toggling
-- AC setpoint clamping
-- hover state updates
-
-## Build for production
+- Build production bundle:
 
 ```bash
-bun run build
-bun run preview
+npm run build
 ```
 
-(Equivalent npm commands also work.)
+- Build backend only:
+
+```bash
+npm run backend:build
+```
+
+- Preview production bundle:
+
+```bash
+npm run preview
+```
+
+## Common Issues
+
+- `MQTT Disconnected` in frontend:
+  - Verify backend is running (`npm run backend:start`)
+  - Verify `VITE_TWIN_BRIDGE_WS_URL` matches backend host/port
+- No sensor updates:
+  - Verify `.env` values for `MQTT_HOST` and `MQTT_PORT`
+  - Check broker topic stream:
+  - `mosquitto_sub -h <RASPBERRY_PI_IP> -p 1883 -t 'home/pi/#' -v`
+- Commands sent but visuals not changing:
+  - Frontend waits for ACK topic updates
+  - Check ACK traffic on your `MQTT_ACK_TOPIC`
+- Network issues:
+  - Ensure frontend can reach backend WebSocket port (`8081` by default)
